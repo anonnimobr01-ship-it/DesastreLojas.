@@ -239,10 +239,14 @@ public final class Lojas extends JavaPlugin implements Listener {
         }
         return candidatas.getFirst().id;
     }
+    private static final Set<String> GERENCIAMENTO_REMOTO=Set.of("configurar","gerenciar","editar","financas","historico","desconto","preco","nome","aparencia","remover","desvincular");
     private Shop shop(Player p,String id,boolean owner,boolean requireClaim){
+        return shop(p,id,owner,requireClaim,true);
+    }
+    private Shop shop(Player p,String id,boolean owner,boolean requireClaim,boolean requireNear){
         Shop s=shops.get(id);require(s!=null,"Loja inexistente.");
-        require(p.getWorld().equals(s.location.getWorld()) && p.getLocation().distanceSquared(s.location)<=Math.pow(getConfig().getDouble("distancia-interacao",6),2),"Aproxime-se do NPC.");
         if(owner) require(s.owner.equals(p.getUniqueId()),"Apenas o dono pode fazer isso.");
+        if(requireNear || !owner) require(perto(p,s),"Aproxime-se do NPC para esta operacao.");
         if(requireClaim) require(valid(s),"Loja suspensa: terreno nao pertence mais ao dono ou esta protegido.");
         return s;
     }
@@ -252,6 +256,29 @@ public final class Lojas extends JavaPlugin implements Listener {
     }
     private void give(Player p,ItemStack item,long amount){while(amount>0){ItemStack part=item.clone();int n=(int)Math.min(amount,part.getMaxStackSize());part.setAmount(n);if(!p.getInventory().addItem(part).isEmpty())throw new IllegalStateException("Inventario mudou durante operacao");amount-=n;}p.saveData();}
     private Villager npc(Shop s){Entity e=Bukkit.getEntity(s.npc);return e instanceof Villager v && s.id.equals(v.getPersistentDataContainer().get(tag,PersistentDataType.STRING))?v:null;}
+    // Procura exclusivamente o UUID e a etiqueta persistente da loja.
+    // Nao gera chunks novas nem deixa tickets permanentes.
+    private final Map<UUID,Long> ultimaCargaRemota=new HashMap<>();
+    private Villager localizarNpc(Player p,Shop s) {
+        Villager existente=npc(s);
+        if(existente!=null && existente.isValid()) return existente;
+        World w=s.location.getWorld();
+        require(w!=null,"Mundo da loja indisponivel. Nenhum dado foi alterado.");
+        int x=s.location.getBlockX()>>4,z=s.location.getBlockZ()>>4;
+        long agora=System.nanoTime();
+        Long ultima=ultimaCargaRemota.get(p.getUniqueId());
+        require(ultima==null || agora-ultima>=3_000_000_000L,"Aguarde 3 segundos entre buscas de NPCs distantes.");
+        ultimaCargaRemota.put(p.getUniqueId(),agora);
+        require(w.isChunkGenerated(x,z),"Chunk da loja nao encontrada. Contate a administracao.");
+        Chunk chunk=w.getChunkAt(x,z,false);
+        require(chunk!=null && chunk.isLoaded(),"Nao foi possivel carregar a chunk da loja.");
+        for(Entity e:chunk.getEntities()) {
+            if(e instanceof Villager v && v.isValid() && s.npc.equals(v.getUniqueId()) &&
+               s.id.equals(v.getPersistentDataContainer().get(tag,PersistentDataType.STRING))) return v;
+        }
+        throw new IllegalArgumentException("NPC nao encontrado na chunk registrada. Loja e dados preservados; contate a administracao.");
+    }
+    @EventHandler public void limparBuscaRemota(PlayerQuitEvent e) { ultimaCargaRemota.remove(e.getPlayer().getUniqueId()); }
     private void configure(Villager v, Shop s){v.setAI(false);v.setInvulnerable(true);v.setPersistent(true);v.setRemoveWhenFarAway(false);v.setSilent(true);v.setCollidable(false);v.setCanPickupItems(false);v.setCustomName(s.name);v.setCustomNameVisible(true);v.getPersistentDataContainer().set(tag,PersistentDataType.STRING,s.id);v.setProfession(Villager.Profession.valueOf(s.appearance));}
     private void create(Player p,String name)throws Exception{
         require(p.getGameMode()==GameMode.SURVIVAL,"Crie em modo survival.");
@@ -366,7 +393,7 @@ public final class Lojas extends JavaPlugin implements Listener {
         Bukkit.getScheduler().runTask(this,()->{
             if(!p.isOnline() || frozen || !p.hasPermission("desastrelojas.usar") || p.getOpenInventory().getTopInventory().getHolder()!=m) return;
             try {
-                Shop s=shop(p,m.shop,true,true);
+                Shop s=shop(p,m.shop,true,false,false);
                 String ref=referencia(s);
                 p.closeInventory();
                 switch(slot) {
@@ -375,8 +402,8 @@ public final class Lojas extends JavaPlugin implements Listener {
                     case 12 -> finance(p,s,true);
                     case 13 -> {msg(p,"Renomear: /loja nome "+ref+" <novo nome>");msg(p,"Aparencia: /loja aparencia "+ref+" <profissao>");}
                     case 14 -> {msg(p,"Olhe para seu barril e use /loja funil "+ref);msg(p,"Desligar: /loja desvincular "+ref);}
-                    case 15 -> open(p,s,0);
-                    case 16 -> {msg(p,"Retirar: /loja retirar "+ref+" <produto> <quantidade>");msg(p,"Excluir loja vazia: /loja remover "+ref);}
+                    case 15 -> {shop(p,s.id,true,true,true);open(p,s,0);}
+                    case 16 -> {msg(p,"Retirar perto do NPC: /loja retirar "+ref+" <produto> <quantidade>");msg(p,"Excluir loja vazia de qualquer lugar: /loja remover "+ref);}
                     case 19,20,21,22 -> {
                         int d=switch(slot){case 19 -> 0; case 20 -> 10; case 21 -> 25; default -> 45;};
                         p.performCommand("loja desconto "+s.id+" "+d);
@@ -413,7 +440,7 @@ public final class Lojas extends JavaPlugin implements Listener {
                 case "lista" -> {for(Shop s:shops.values())if(s.owner.equals(p.getUniqueId()))msg(p,s.name+" | comando: "+referencia(s)+" | desconto "+discount(s)+"% | "+s.location.getBlockX()+", "+s.location.getBlockY()+", "+s.location.getBlockZ());}
                 default -> {
                     require(a.length>=2,"Informe o nome da loja. Use TAB para completar.");String action=a[0].toLowerCase(Locale.ROOT);boolean customer=action.equals("ver")||action.equals("comprar");
-                    Shop s=shop(p,resolverLoja(p,a[1],!customer),!customer,!Set.of("retirar","remover","financas","historico","desvincular").contains(action));
+                    Shop s=shop(p,resolverLoja(p,a[1],!customer),!customer,!Set.of("retirar","remover","financas","historico","desvincular","configurar","gerenciar","editar").contains(action),!GERENCIAMENTO_REMOTO.contains(action));
                     switch(action){
                         case "configurar", "gerenciar", "editar" -> abrirGerenciamento(p,s);
                         case "ver" -> open(p,s,0);
@@ -427,9 +454,9 @@ public final class Lojas extends JavaPlugin implements Listener {
                         case "comprar" -> {require(a.length==4,"/loja comprar <nome> <produto> <qtd>");buy(p,s,Integer.parseInt(a[2]),amount(a[3]));}
                         case "preco" -> {require(a.length==4,"/loja preco <nome> <produto> <preco>");int id=Integer.parseInt(a[2]);Listing l=listing(s,a[2]);long cents=price(a[3]);s.items.put(id,new Listing(l.item,l.quantity,cents));save();msg(p,"Preco alterado.");}
                         case "desconto" -> {require(a.length==3,"/loja desconto <nome> <0-45>");int d=Integer.parseInt(a[2]);require(d>=0&&d<=Math.min(45,getConfig().getInt("desconto-maximo-percentual",45)),"Desconto fora do limite.");s.discount=d;s.day=today();save();msg(p,"Desconto de "+d+"% ate meia-noite. Sem sorteio.");}
-                        case "nome" -> {require(a.length>=3,"Informe o nome.");String name=String.join(" ",Arrays.copyOfRange(a,2,a.length));require(name.length()<=32&&!name.isBlank()&&!name.contains("§"),"Nome invalido.");require(nomeDisponivel(p.getUniqueId(),name,s),"Voce ja tem uma loja com esse nome, ou o nome e invalido.");s.name=name;Villager v=npc(s);if(v!=null)configure(v,s);save();msg(p,"Nome alterado.");}
-                        case "aparencia" -> {require(a.length==3,"Use uma profissao: FARMER, LIBRARIAN, ARMORER, TOOLSMITH, NONE...");Villager.Profession profession=Villager.Profession.valueOf(switch(apelido(a[2])){case "fazendeiro","agricultor" -> "FARMER";case "bibliotecario" -> "LIBRARIAN";case "ferreiro","ferramenteiro" -> "TOOLSMITH";case "armeiro" -> "WEAPONSMITH";case "armaduras" -> "ARMORER";case "pescador" -> "FISHERMAN";case "acougueiro" -> "BUTCHER";case "cartografo" -> "CARTOGRAPHER";case "pastor" -> "SHEPHERD";case "clerigo" -> "CLERIC";case "nenhuma" -> "NONE";default -> a[2].toUpperCase(Locale.ROOT);});s.appearance=profession.name();Villager v=npc(s);if(v!=null)configure(v,s);save();msg(p,"Aparencia alterada.");}
-                        case "remover" -> {require(s.items.values().stream().allMatch(l->l.quantity==0),"Retire todo o estoque antes.");Villager v=npc(s);require(v!=null,"NPC nao carregado ou inexistente: contate ADM.");begin("REMOVER "+s.id+" dono="+s.owner);v.remove();shops.remove(s.id);finish();msg(p,"Loja removida, sem reembolso.");}
+                        case "nome" -> {require(a.length>=3,"Informe o nome.");String name=String.join(" ",Arrays.copyOfRange(a,2,a.length));require(name.length()<=32&&!name.isBlank()&&!name.contains("§"),"Nome invalido.");require(nomeDisponivel(p.getUniqueId(),name,s),"Voce ja tem uma loja com esse nome, ou o nome e invalido.");Villager v=localizarNpc(p,s);s.name=name;configure(v,s);save();msg(p,"Nome alterado.");}
+                        case "aparencia" -> {require(a.length==3,"Use uma profissao: FARMER, LIBRARIAN, ARMORER, TOOLSMITH, NONE...");Villager.Profession profession=Villager.Profession.valueOf(switch(apelido(a[2])){case "fazendeiro","agricultor" -> "FARMER";case "bibliotecario" -> "LIBRARIAN";case "ferreiro","ferramenteiro" -> "TOOLSMITH";case "armeiro" -> "WEAPONSMITH";case "armaduras" -> "ARMORER";case "pescador" -> "FISHERMAN";case "acougueiro" -> "BUTCHER";case "cartografo" -> "CARTOGRAPHER";case "pastor" -> "SHEPHERD";case "clerigo" -> "CLERIC";case "nenhuma" -> "NONE";default -> a[2].toUpperCase(Locale.ROOT);});Villager v=localizarNpc(p,s);s.appearance=profession.name();configure(v,s);save();msg(p,"Aparencia alterada.");}
+                        case "remover" -> {require(s.items.values().stream().allMatch(l->l.quantity==0),"Retire todo o estoque antes.");Villager v=localizarNpc(p,s);begin("REMOVER "+s.id+" dono="+s.owner);v.remove();shops.remove(s.id);finish();msg(p,"Loja removida, sem reembolso.");}
                         default -> msg(p,"Comando desconhecido. /loja ajuda");
                     }
                 }

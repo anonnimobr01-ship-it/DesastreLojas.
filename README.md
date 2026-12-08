@@ -1,4 +1,4 @@
-# DesastreLojas V6 — beta
+# DesastreLojas V7 — beta
 
 Plugin de lojas pessoais para o DesastreCraft. O código é experimental, não validado em execução. Mantenha ativado: false até concluir os testes em uma cópia do servidor.
 
@@ -31,3 +31,10 @@ Este repositório não contém mundos, saldos, senhas ou dados de jogadores.
 - Config.yml em portugues; na primeira inicializacao as chaves antigas sao migradas com copia de seguranca. Se coexistirem chaves antigas e novas, prevalecem as novas. Preserve config.yml, shops.yml e os marcadores de transacoes ao substituir o JAR.
 - Menu de gerenciamento com atalhos, instrucoes e descontos predefinidos; precos livres e quantidades ainda sao definidos por comandos. 
 - Validar em uma copia: configuracao antiga com valores personalizados, lojas preexistentes e nomes duplicados, renomeacao, TAB, dois donos com mesmo nome, controle de proprietario, menus e transacoes. Nao remover a protecao do claim ou do lobby.
+
+## V7 — gerenciamento remoto
+- /loja configurar <nome>, financas, historico, preco, desconto, nome, aparencia, desvincular e remover funcionam a distancia, inclusive entre mundos carregados, somente para o proprietario. Lista continua global.
+- Comprar, ver produtos, depositar, retirar, estoque e vincular funil continuam exigindo proximidade. Validade do claim continua obrigatoria para operacoes comerciais e alteracoes de preco, desconto, nome e aparencia.
+- Remover exige estoque vazio e NPC confirmado pelo UUID e etiqueta da loja. Nao ha reembolso; o registro financeiro da loja e removido. Se a chunk existente estiver descarregada, o plugin a carrega temporariamente; nao gera terreno nem mantem ticket permanente. Se o NPC nao for localizado, preserva os dados e pede atendimento administrativo. Intervalo de tres segundos entre buscas de NPCs descarregados por sessao.
+- O menu de gerenciamento pode abrir remotamente, mas a opcao de ver produtos ainda exige proximidade. O acesso a finanças e historico funciona mesmo se a loja estiver suspensa.
+- Antes de instalar: backup de mundos, dados da economia, shops.yml e config.yml. Testar com jogador sem OP em outro mundo, chunk descarregada, loja cheia, loja vazia, tentativa por nao proprietario, nome e aparencia apos reiniciar, compra/retirada/deposito distantes bloqueados e claim perdido. Nao apagar dados manualmente.
