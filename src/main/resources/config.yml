@@ -1,0 +1,13 @@
+# Ative SOMENTE no servidor de testes apos compilar o JAR.
+enabled: false
+creation-cost: 1000.0
+max-shops-per-player: 5
+sale-tax-percent: 1.0
+max-discount-percent: 45
+# Promocao do dono dura ate a proxima meia-noite. Sem sorteio.
+timezone: America/Sao_Paulo
+# Distancia maxima para operar loja. Nao carrega chunks remotamente.
+interaction-distance: 6
+# Nao ha teto configuravel de estoque total; cada tipo usa contador long.
+# Teto tecnico do preco unitario; nao altera saldo maximo do Essentials.
+max-unit-price: 100000000.0

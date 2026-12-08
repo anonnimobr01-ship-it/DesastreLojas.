@@ -1,0 +1,16 @@
+name: DesastreLojas
+version: 0.2.0-beta
+main: br.desastrecraft.lojas.Lojas
+api-version: '1.21'
+depend: [Vault, LandClaimPlugin, WorldGuard]
+softdepend: [Essentials, LuckPerms]
+commands:
+  loja:
+    description: Lojas pessoais do DesastreCraft
+    usage: /loja ajuda
+    permission: desastrelojas.usar
+permissions:
+  desastrelojas.usar:
+    default: false
+  desastrelojas.admin:
+    default: op
