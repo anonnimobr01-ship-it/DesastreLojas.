@@ -44,6 +44,21 @@ public final class Lojas extends JavaPlugin implements Listener {
         int discount;
         Map<Integer, Listing> items = new TreeMap<>();
     }
+    private static final class PrecosMenu implements InventoryHolder {
+        Inventory inv; final String shop; final int page;
+        final Map<Integer,Integer> ids=new HashMap<>();
+        PrecosMenu(String shop,int page){this.shop=shop;this.page=page;}
+        @Override public Inventory getInventory(){return inv;}
+    }
+    private static final class AjusteMenu implements InventoryHolder {
+        Inventory inv; final String shop; final int produto,page,desconto;
+        final long base,valor; final boolean compra; final ItemStack item;
+        AjusteMenu(Shop s,int produto,int page,Listing l,int desconto,boolean compra,long valor){
+            this.shop=s.id;this.produto=produto;this.page=page;this.base=l.cents;
+            this.item=l.item.clone();this.desconto=desconto;this.compra=compra;this.valor=valor;
+        }
+        @Override public Inventory getInventory(){return inv;}
+    }
     private static final class GerenciarMenu implements InventoryHolder {
         Inventory inv;
         final String shop;
@@ -251,6 +266,41 @@ public final class Lojas extends JavaPlugin implements Listener {
         return s;
     }
     private Listing listing(Shop s,String id){Listing l=s.items.get(Integer.parseInt(id));require(l!=null,"Produto inexistente.");return l;}
+    private static final Map<String,String> NOMES_MATERIAIS=Map.ofEntries(
+        Map.entry("ferro","IRON_INGOT"),Map.entry("ouro","GOLD_INGOT"),Map.entry("diamante","DIAMOND"),
+        Map.entry("esmeralda","EMERALD"),Map.entry("carvao","COAL"),Map.entry("trigo","WHEAT"),
+        Map.entry("cenoura","CARROT"),Map.entry("batata","POTATO"),Map.entry("pedra","STONE"),
+        Map.entry("pedregulho","COBBLESTONE"),Map.entry("areia","SAND"),Map.entry("madeira","OAK_LOG"),
+        Map.entry("polvora","GUNPOWDER"),Map.entry("pao","BREAD"),Map.entry("cobre","COPPER_INGOT"),
+        Map.entry("redstone","REDSTONE"),Map.entry("lapis_lazuli","LAPIS_LAZULI"),Map.entry("barra_de_ferro","IRON_INGOT"),
+        Map.entry("barra_de_ouro","GOLD_INGOT"),Map.entry("perola_do_ender","ENDER_PEARL"),Map.entry("cana_de_acucar","SUGAR_CANE"),
+        Map.entry("osso","BONE"),Map.entry("linha","STRING"),Map.entry("couro","LEATHER"),Map.entry("ovo","EGG"));
+    private String nomeProduto(Listing l){
+        ItemMeta meta=l.item.getItemMeta();
+        if(meta!=null&&meta.hasDisplayName())return meta.getDisplayName();
+        String mat=l.item.getType().name();
+        return NOMES_MATERIAIS.entrySet().stream().filter(e->e.getValue().equals(mat)).map(Map.Entry::getKey)
+            .sorted(Comparator.comparingInt(String::length).thenComparing(Comparator.naturalOrder())).findFirst().orElse(mat.toLowerCase(Locale.ROOT));
+    }
+    private int resolverProduto(Shop s,String entrada){
+        if(entrada.matches("[0-9]+")){int id=Integer.parseInt(entrada);listing(s,entrada);return id;}
+        String nome=apelido(entrada);
+        String material=NOMES_MATERIAIS.getOrDefault(nome,nome.toUpperCase(Locale.ROOT));
+        List<Integer> ids=s.items.entrySet().stream().filter(e->e.getValue().item.getType().name().equals(material)
+            || apelido(nomeProduto(e.getValue())).equals(nome)).map(Map.Entry::getKey).toList();
+        require(!ids.isEmpty(),"Produto nao encontrado. Use TAB ou escolha no menu.");
+        require(ids.size()==1,"Existem produtos parecidos. Escolha pelo menu ou pelo numero: "+ids);
+        return ids.getFirst();
+    }
+    private String referenciaProduto(Shop s,int id){
+        String n=apelido(nomeProduto(s.items.get(id)));
+        if(n.isBlank()||n.matches("[0-9]+")||n.contains("§"))return ""+id;
+        try {return resolverProduto(s,n)==id?n:""+id;}catch(IllegalArgumentException e){return ""+id;}
+    }
+    private void alterarPreco(Shop s,int id,long cents)throws IOException{
+        Listing l=listing(s,""+id);
+        s.items.put(id,new Listing(l.item,l.quantity,cents));save();
+    }
     private boolean canFit(Player p,ItemStack item,long amount){
         long space=0; for(ItemStack i:p.getInventory().getStorageContents()){if(i==null || i.getType().isAir()) space+=item.getMaxStackSize(); else if(i.isSimilar(item)) space+=Math.max(0,item.getMaxStackSize()-i.getAmount()); if(space>=amount)return true;}return false;
     }
@@ -362,15 +412,122 @@ public final class Lojas extends JavaPlugin implements Listener {
     }
     private void open(Player p,Shop s,int page){
         List<Integer> keys=new ArrayList<>(s.items.keySet());int max=Math.max(0,(keys.size()-1)/45);page=Math.max(0,Math.min(page,max));Menu m=new Menu(s.id,page);m.discount=discount(s);m.inv=Bukkit.createInventory(m,54,"Loja: "+s.name);
-        for(int slot=0;slot<45 && page*45+slot<keys.size();slot++){int id=keys.get(page*45+slot);Listing l=s.items.get(id);ItemStack icon=l.item.clone();ItemMeta meta=icon.getItemMeta();if(meta!=null){List<String> lore=new ArrayList<>();if(meta.hasLore()&&meta.getLore()!=null)lore.addAll(meta.getLore());lore.add("§eProduto #"+id+" | estoque: "+l.quantity);lore.add("§aPreco: "+money(total(s,l,1))+" moedas (desconto "+discount(s)+"%)");lore.add("§7Clique: comprar 1 | Shift: comprar uma pilha");meta.setLore(lore);icon.setItemMeta(meta);}m.ids.put(slot,id);m.shownPrices.put(slot,total(s,l,1));m.basePrices.put(slot,l.cents);m.inv.setItem(slot,icon);}
+        for(int slot=0;slot<45 && page*45+slot<keys.size();slot++){int id=keys.get(page*45+slot);Listing l=s.items.get(id);ItemStack icon=l.item.clone();ItemMeta meta=icon.getItemMeta();if(meta!=null){List<String> lore=new ArrayList<>();if(meta.hasLore()&&meta.getLore()!=null)lore.addAll(meta.getLore());lore.add("§eProduto #"+id+" | estoque: "+l.quantity);lore.add("§aPreco: "+money(total(s,l,1))+" moedas (desconto "+discount(s)+"%)");lore.add("§7Clique: escolher quantidade e confirmar");lore.add("§7Shift + clique: sugerir uma pilha");meta.setLore(lore);icon.setItemMeta(meta);}m.ids.put(slot,id);m.shownPrices.put(slot,total(s,l,1));m.basePrices.put(slot,l.cents);m.inv.setItem(slot,icon);}
         if(page>0)m.inv.setItem(45,button(Material.ARROW,"Pagina anterior"));if(page<max)m.inv.setItem(53,button(Material.ARROW,"Proxima pagina"));m.inv.setItem(49,button(Material.PAPER,"Loja: "+referenciaCliente(s)+" | /loja ajuda"));p.openInventory(m.inv);
+    }
+    private ItemStack informacao(ItemStack original,List<String> detalhes){
+        ItemStack icon=original.clone();icon.setAmount(1);ItemMeta meta=icon.getItemMeta();
+        if(meta!=null){List<String> lore=new ArrayList<>();if(meta.hasLore()&&meta.getLore()!=null)lore.addAll(meta.getLore());lore.addAll(detalhes);meta.setLore(lore);icon.setItemMeta(meta);}return icon;
+    }
+    private void abrirPrecos(Player p,Shop s,int page){
+        require(s.owner.equals(p.getUniqueId()),"Apenas o dono pode alterar precos.");
+        List<Integer> keys=new ArrayList<>(s.items.keySet());int max=Math.max(0,(keys.size()-1)/45);
+        page=Math.max(0,Math.min(page,max));PrecosMenu m=new PrecosMenu(s.id,page);
+        m.inv=Bukkit.createInventory(m,54,"Precos: "+s.name);
+        for(int slot=0;slot<45&&page*45+slot<keys.size();slot++){
+            int id=keys.get(page*45+slot);Listing l=s.items.get(id);m.ids.put(slot,id);
+            m.inv.setItem(slot,informacao(l.item,List.of("§eProduto #"+id+" | Estoque: "+l.quantity,
+                "§aPreco unitario: "+money(l.cents)+" moedas","§7Clique para editar o preco")));
+        }
+        if(page>0)m.inv.setItem(45,button(Material.ARROW,"Pagina anterior"));
+        if(page<max)m.inv.setItem(53,button(Material.ARROW,"Proxima pagina"));
+        m.inv.setItem(49,button(Material.BOOK,"Voltar ao gerenciamento"));p.openInventory(m.inv);
+    }
+    private long limitePreco(){return Math.max(1,Math.min(100000000000L,(long)(getConfig().getDouble("preco-maximo-unitario")*100)));}
+    private long limiteQuantidade(Player p,Listing l){
+        long espaco=0;
+        for(ItemStack i:p.getInventory().getStorageContents()){
+            if(i==null||i.getType().isAir())espaco+=l.item.getMaxStackSize();
+            else if(i.isSimilar(l.item))espaco+=Math.max(0,l.item.getMaxStackSize()-i.getAmount());
+        }
+        return Math.min(l.quantity,espaco);
+    }
+    private void abrirAjuste(Player p,Shop s,int id,int page,boolean compra,long valor){
+        Listing l=listing(s,""+id);
+        if(compra){require(!s.owner.equals(p.getUniqueId()),"Use o gerenciamento para sua propria loja.");
+            require(p.getGameMode()==GameMode.SURVIVAL,"Compre em survival.");
+            long max=limiteQuantidade(p,l);require(max>0,"Sem estoque ou espaco no inventario.");valor=Math.max(1,Math.min(max,valor));
+        }else{require(s.owner.equals(p.getUniqueId()),"Apenas o dono pode alterar precos.");valor=Math.max(1,Math.min(limitePreco(),valor));}
+        AjusteMenu m=new AjusteMenu(s,id,page,l,discount(s),compra,valor);
+        m.inv=Bukkit.createInventory(m,54,compra?"Quantidade: "+s.name:"Editar preco: "+s.name);
+        if(compra){
+            m.inv.setItem(4,informacao(l.item,List.of("§eQuantidade: "+valor,"§eEstoque: "+l.quantity,
+                "§aTotal: "+money(total(s,l,valor))+" moedas","§7Saldo: "+economy.getBalance(p))));
+            int[] valores={1,8,16,32,64};for(int i=0;i<valores.length;i++)m.inv.setItem(11+i,button(Material.PAPER,"Quantidade: "+valores[i]));
+            m.inv.setItem(20,button(Material.RED_STAINED_GLASS_PANE,"-10 itens"));
+            m.inv.setItem(21,button(Material.RED_STAINED_GLASS_PANE,"-1 item"));
+            m.inv.setItem(23,button(Material.LIME_STAINED_GLASS_PANE,"+1 item"));
+            m.inv.setItem(24,button(Material.LIME_STAINED_GLASS_PANE,"+10 itens"));
+            m.inv.setItem(31,button(Material.CHEST,"Maximo que cabe no inventario"));
+        }else{
+            m.inv.setItem(4,informacao(l.item,List.of("§7Preco anterior: "+money(l.cents),
+                "§aNovo preco unitario: "+money(valor)+" moedas","§7Desconto diario continua separado")));
+            long[] passos={1,100,1000,10000,100000};
+            for(int i=0;i<passos.length;i++){
+                m.inv.setItem(11+i,button(Material.RED_STAINED_GLASS_PANE,"-"+money(passos[i])+" moedas"));
+                m.inv.setItem(20+i,button(Material.LIME_STAINED_GLASS_PANE,"+"+money(passos[i])+" moedas"));
+            }
+            m.inv.setItem(31,button(Material.PAPER,"Preco exato: veja o comando no chat"));
+        }
+        m.inv.setItem(45,button(Material.ARROW,"Voltar sem confirmar"));
+        m.inv.setItem(49,button(Material.EMERALD,compra?"§aConfirmar compra: "+money(total(s,l,valor)):"§aSalvar preco: "+money(valor)));
+        m.inv.setItem(53,button(Material.BARRIER,"Cancelar"));p.openInventory(m.inv);
+    }
+    private boolean menuAtual(Player p,InventoryHolder m){
+        return p.isOnline()&&!frozen&&p.hasPermission("desastrelojas.usar")&&p.getOpenInventory().getTopInventory().getHolder()==m;
+    }
+    private void cliquePrecos(InventoryClickEvent e,PrecosMenu m){
+        e.setCancelled(true);
+        if(!(e.getWhoClicked() instanceof Player p)||!menuAtual(p,m)||e.getClick()!=ClickType.LEFT)return;
+        int slot=e.getRawSlot();if(!m.ids.containsKey(slot)&&!Set.of(45,49,53).contains(slot))return;
+        Bukkit.getScheduler().runTask(this,()->{
+            if(!menuAtual(p,m))return;
+            try{Shop s=shop(p,m.shop,true,true,false);
+                if(slot==49)abrirGerenciamento(p,s);
+                else if(slot==45||slot==53)abrirPrecos(p,s,m.page+(slot==45?-1:1));
+                else{int id=m.ids.get(slot);Listing l=listing(s,""+id);abrirAjuste(p,s,id,m.page,false,l.cents);}
+            }catch(IllegalArgumentException ex){msg(p,ex.getMessage());}
+        });
+    }
+    private void cliqueAjuste(InventoryClickEvent e,AjusteMenu m){
+        e.setCancelled(true);
+        if(!(e.getWhoClicked() instanceof Player p)||!menuAtual(p,m)||e.getClick()!=ClickType.LEFT)return;
+        int slot=e.getRawSlot();if(slot<0||slot>=54||slot==4||m.inv.getItem(slot)==null)return;
+        Bukkit.getScheduler().runTask(this,()->{
+            if(!menuAtual(p,m))return;
+            try{
+                if(slot==53){p.closeInventory();return;}
+                Shop s=shop(p,m.shop,!m.compra,true,m.compra);
+                if(slot==45){if(m.compra)open(p,s,m.page);else abrirPrecos(p,s,m.page);return;}
+                Listing l=listing(s,""+m.produto);
+                require(l.item.isSimilar(m.item)&&l.cents==m.base&&(!m.compra||discount(s)==m.desconto),
+                    "Produto ou preco mudou. Feche e reabra o menu.");
+                if(slot==49){
+                    if(m.compra){require(m.valor<=limiteQuantidade(p,l),"Estoque ou espaco mudou. Reabra a loja.");buy(p,s,m.produto,m.valor);if(!frozen)open(p,s,m.page);}
+                    else{alterarPreco(s,m.produto,price(money(m.valor)));msg(p,"Preco salvo: "+money(m.valor)+" moedas por unidade.");abrirPrecos(p,s,m.page);}
+                    return;
+                }
+                long novo=m.valor;
+                if(m.compra){
+                    if(slot>=11&&slot<=15)novo=new int[]{1,8,16,32,64}[slot-11];
+                    else if(slot==20)novo-=10;else if(slot==21)novo--;else if(slot==23)novo++;else if(slot==24)novo+=10;
+                    else if(slot==31)novo=limiteQuantidade(p,l);else return;
+                }else{
+                    long[] passos={1,100,1000,10000,100000};
+                    if(slot>=11&&slot<=15)novo-=passos[slot-11];else if(slot>=20&&slot<=24)novo+=passos[slot-20];
+                    else if(slot==31){p.closeInventory();msg(p,"Digite /loja preco "+referencia(s)+" "+referenciaProduto(s,m.produto)+" <valor>");return;}else return;
+                }
+                abrirAjuste(p,s,m.produto,m.page,m.compra,novo);
+            }catch(IllegalArgumentException|ArithmeticException ex){if(Files.exists(pending))fault(ex);msg(p,ex.getMessage()==null?"Valor invalido.":ex.getMessage());}
+            catch(Exception ex){fault(ex);msg(p,"Operacao interrompida. Contate ADM.");}
+        });
     }
     private void abrirGerenciamento(Player p,Shop s) {
         require(s.owner.equals(p.getUniqueId()),"Apenas o dono pode configurar a loja.");
         GerenciarMenu m=new GerenciarMenu(s.id);
         m.inv=Bukkit.createInventory(m,27,"Configurar: "+s.name);
         m.inv.setItem(4,button(Material.PAPER,"§e"+s.name+" | Desconto: "+discount(s)+"%"));
-        m.inv.setItem(10,button(Material.CHEST,"§aEstoque e precos"));
+        m.inv.setItem(10,button(Material.CHEST,"§aEditar precos dos produtos"));
         m.inv.setItem(11,button(Material.GOLD_INGOT,"§aFinancas"));
         m.inv.setItem(12,button(Material.BOOK,"§aHistorico"));
         m.inv.setItem(13,button(Material.NAME_TAG,"§aNome e aparencia"));
@@ -397,7 +554,7 @@ public final class Lojas extends JavaPlugin implements Listener {
                 String ref=referencia(s);
                 p.closeInventory();
                 switch(slot) {
-                    case 10 -> {msg(p,"Depositar pelo menu: /loja estoque "+ref+" <preco>");msg(p,"Alterar preco: /loja preco "+ref+" <produto> <preco>");}
+                    case 10 -> {msg(p,"Para cadastrar itens novos, use perto do NPC: /loja estoque "+ref+" <preco>");shop(p,s.id,true,true,false);abrirPrecos(p,s,0);}
                     case 11 -> finance(p,s,false);
                     case 12 -> finance(p,s,true);
                     case 13 -> {msg(p,"Renomear: /loja nome "+ref+" <novo nome>");msg(p,"Aparencia: /loja aparencia "+ref+" <profissao>");}
@@ -424,7 +581,12 @@ public final class Lojas extends JavaPlugin implements Listener {
                 if(cliente){if(perto(p,o))opcoes.add(referenciaCliente(o));}
                 else if(o.owner.equals(p.getUniqueId()))opcoes.add(referencia(o));
             }
-        }else if(a.length==3&&a[0].equalsIgnoreCase("desconto"))opcoes.addAll(List.of("0","5","10","15","20","25","30","35","40","45"));
+        }else if(a.length==3&&Set.of("comprar","preco","retirar").contains(a[0].toLowerCase(Locale.ROOT))){
+            try{boolean cliente=a[0].equalsIgnoreCase("comprar");Shop s=shop(p,resolverLoja(p,a[1],!cliente),!cliente,!a[0].equalsIgnoreCase("retirar"),!a[0].equalsIgnoreCase("preco"));
+                for(int id:s.items.keySet())opcoes.add(referenciaProduto(s,id));
+            }catch(IllegalArgumentException ignored){}
+        }else if(a.length==4&&(a[0].equalsIgnoreCase("comprar")||a[0].equalsIgnoreCase("retirar")))opcoes.addAll(List.of("1","8","16","32","64"));
+        else if(a.length==3&&a[0].equalsIgnoreCase("desconto"))opcoes.addAll(List.of("0","5","10","15","20","25","30","35","40","45"));
         else if(a.length==3&&a[0].equalsIgnoreCase("aparencia"))opcoes.addAll(List.of("fazendeiro","bibliotecario","ferreiro","armeiro","ferramenteiro","pescador","acougueiro","cartografo","pastor","clerigo","nenhuma"));
         String prefixo=apelido(a[a.length-1]);
         return opcoes.stream().distinct().filter(x->apelido(x).startsWith(prefixo)).sorted().toList();
@@ -432,7 +594,7 @@ public final class Lojas extends JavaPlugin implements Listener {
     private ItemStack button(Material m,String name){ItemStack i=new ItemStack(m);ItemMeta meta=i.getItemMeta();meta.setDisplayName(name);i.setItemMeta(meta);return i;}
     @Override public boolean onCommand(CommandSender sender,Command c,String alias,String[] a){
         if(!(sender instanceof Player p)){sender.sendMessage("Use no jogo.");return true;}if(!p.hasPermission("desastrelojas.usar"))return true;
-        if(a.length==0||a[0].equalsIgnoreCase("ajuda")){msg(p,"/loja configurar <nome> | criar <nome> | lista | ver <nome> | depositar <nome> <preco> | retirar <nome> <produto> <qtd> | comprar <nome> <produto> <qtd> | preco <nome> <produto> <preco> | desconto <nome> <0-45> | nome <nome> <nome> | aparencia <nome> <profissao> | remover <nome> | estoque <nome> <preco> | financas <nome> | historico <nome> | funil <nome> | desvincular <nome>");return true;}
+        if(a.length==0||a[0].equalsIgnoreCase("ajuda")){msg(p,"/loja configurar <nome> | criar <nome> | lista | ver <nome> | depositar <nome> <preco> | retirar <nome> <produto> <qtd> | comprar <nome> [produto] [qtd] | preco <nome> [produto] [valor] | desconto <nome> <0-45> | nome <nome> <nome> | aparencia <nome> <profissao> | remover <nome> | estoque <nome> <preco> | financas <nome> | historico <nome> | funil <nome> | desvincular <nome>");return true;}
         if(frozen){msg(p,"Comercio suspenso para verificacao administrativa.");return true;}
         try{
             switch(a[0].toLowerCase(Locale.ROOT)){
@@ -450,9 +612,9 @@ public final class Lojas extends JavaPlugin implements Listener {
                         case "funil" -> bindFeeder(p,s);
                         case "desvincular" -> {s.feeder=null;save();msg(p,"Abastecimento desligado; itens no barril continuam nele. Para outro vinculo use barril novo.");}
                         case "depositar" -> {require(a.length==3,"/loja depositar <nome> <preco>");deposit(p,s,price(a[2]));}
-                        case "retirar" -> {require(a.length==4,"/loja retirar <nome> <produto> <qtd>");withdraw(p,s,Integer.parseInt(a[2]),amount(a[3]));}
-                        case "comprar" -> {require(a.length==4,"/loja comprar <nome> <produto> <qtd>");buy(p,s,Integer.parseInt(a[2]),amount(a[3]));}
-                        case "preco" -> {require(a.length==4,"/loja preco <nome> <produto> <preco>");int id=Integer.parseInt(a[2]);Listing l=listing(s,a[2]);long cents=price(a[3]);s.items.put(id,new Listing(l.item,l.quantity,cents));save();msg(p,"Preco alterado.");}
+                        case "retirar" -> {require(a.length==4,"/loja retirar <nome> <produto> <qtd>");withdraw(p,s,resolverProduto(s,a[2]),amount(a[3]));}
+                        case "comprar" -> {require(a.length<=4,"/loja comprar <nome> [produto] [quantidade]");if(a.length==2)open(p,s,0);else{int id=resolverProduto(s,a[2]);if(a.length==3)abrirAjuste(p,s,id,0,true,1);else buy(p,s,id,amount(a[3]));}}
+                        case "preco" -> {require(a.length<=4,"/loja preco <nome> [produto] [valor]");if(a.length==2)abrirPrecos(p,s,0);else{int id=resolverProduto(s,a[2]);if(a.length==3)abrirAjuste(p,s,id,0,false,listing(s,""+id).cents);else{alterarPreco(s,id,price(a[3]));msg(p,"Preco alterado.");}}}
                         case "desconto" -> {require(a.length==3,"/loja desconto <nome> <0-45>");int d=Integer.parseInt(a[2]);require(d>=0&&d<=Math.min(45,getConfig().getInt("desconto-maximo-percentual",45)),"Desconto fora do limite.");s.discount=d;s.day=today();save();msg(p,"Desconto de "+d+"% ate meia-noite. Sem sorteio.");}
                         case "nome" -> {require(a.length>=3,"Informe o nome.");String name=String.join(" ",Arrays.copyOfRange(a,2,a.length));require(name.length()<=32&&!name.isBlank()&&!name.contains("§"),"Nome invalido.");require(nomeDisponivel(p.getUniqueId(),name,s),"Voce ja tem uma loja com esse nome, ou o nome e invalido.");Villager v=localizarNpc(p,s);s.name=name;configure(v,s);save();msg(p,"Nome alterado.");}
                         case "aparencia" -> {require(a.length==3,"Use uma profissao: FARMER, LIBRARIAN, ARMORER, TOOLSMITH, NONE...");Villager.Profession profession=Villager.Profession.valueOf(switch(apelido(a[2])){case "fazendeiro","agricultor" -> "FARMER";case "bibliotecario" -> "LIBRARIAN";case "ferreiro","ferramenteiro" -> "TOOLSMITH";case "armeiro" -> "WEAPONSMITH";case "armaduras" -> "ARMORER";case "pescador" -> "FISHERMAN";case "acougueiro" -> "BUTCHER";case "cartografo" -> "CARTOGRAPHER";case "pastor" -> "SHEPHERD";case "clerigo" -> "CLERIC";case "nenhuma" -> "NONE";default -> a[2].toUpperCase(Locale.ROOT);});Villager v=localizarNpc(p,s);s.appearance=profession.name();configure(v,s);save();msg(p,"Aparencia alterada.");}
@@ -466,14 +628,16 @@ public final class Lojas extends JavaPlugin implements Listener {
     private String id(Entity e){return e.getPersistentDataContainer().get(tag,PersistentDataType.STRING);}
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=false) public void interact(PlayerInteractEntityEvent e){String id=id(e.getRightClicked());if(id==null)return;e.setCancelled(true);if(e.getHand()!=EquipmentSlot.HAND)return;Player p=e.getPlayer();if(!p.hasPermission("desastrelojas.usar")||frozen)return;try{Shop s=shop(p,id,false,true);require(s.npc.equals(e.getRightClicked().getUniqueId()),"NPC invalido.");if(p.isSneaking()&&s.owner.equals(p.getUniqueId()))abrirGerenciamento(p,s);else open(p,s,0);}catch(IllegalArgumentException ex){msg(p,ex.getMessage());}}
     @EventHandler(priority=EventPriority.HIGHEST) public void click(InventoryClickEvent e){
+        if(e.getView().getTopInventory().getHolder() instanceof PrecosMenu pm){cliquePrecos(e,pm);return;}
+        if(e.getView().getTopInventory().getHolder() instanceof AjusteMenu am){cliqueAjuste(e,am);return;}
         if(e.getView().getTopInventory().getHolder() instanceof GerenciarMenu g){gerenciarClique(e,g);return;}
         if(e.getView().getTopInventory().getHolder() instanceof DepositMenu d){
             e.setCancelled(true);if(frozen||!(e.getWhoClicked() instanceof Player p)||!p.hasPermission("desastrelojas.usar"))return;
             if(e.getClickedInventory()!=p.getInventory()||e.getSlot()<0||e.getSlot()>=36||!(e.getClick()==ClickType.LEFT||e.getClick()==ClickType.SHIFT_LEFT))return;
             try{Shop s=shop(p,d.shop,true,true);depositSlot(p,s,d.cents,e.getSlot());}catch(IllegalArgumentException|ArithmeticException ex){if(Files.exists(pending))fault(ex);msg(p,ex.getMessage());}catch(Exception ex){fault(ex);msg(p,"Deposito interrompido. Contate ADM.");}return;
         }
-        if(!(e.getView().getTopInventory().getHolder() instanceof Menu m))return;e.setCancelled(true);if(!(e.getWhoClicked() instanceof Player p)||!p.hasPermission("desastrelojas.usar")||frozen)return;int slot=e.getRawSlot();if(slot<0||slot>=54)return;try{Shop s=shop(p,m.shop,false,true);if(slot==45||slot==53){int next=m.page+(slot==45?-1:1);Bukkit.getScheduler().runTask(this,()->{if(p.isOnline()&&!frozen&&p.getOpenInventory().getTopInventory().getHolder()==m)open(p,s,next);});return;}if(!m.ids.containsKey(slot)||!(e.getClick()==ClickType.LEFT||e.getClick()==ClickType.SHIFT_LEFT))return;int id=m.ids.get(slot);Listing l=s.items.get(id);if(l==null)return;require(m.discount==discount(s)&&Objects.equals(m.basePrices.get(slot),l.cents)&&Objects.equals(m.shownPrices.get(slot),total(s,l,1)),"Preco mudou. Feche e reabra a loja.");long q=e.isShiftClick()?Math.min(l.quantity,l.item.getMaxStackSize()):1;require(q>0,"Sem estoque.");buy(p,s,id,q);Bukkit.getScheduler().runTask(this,()->{if(p.isOnline()&&!frozen&&p.getOpenInventory().getTopInventory().getHolder()==m)open(p,s,m.page);});}catch(IllegalArgumentException|ArithmeticException ex){if(Files.exists(pending))fault(ex);msg(p,ex.getMessage());}catch(Exception ex){fault(ex);msg(p,"Venda interrompida. Contate ADM.");}}
-    @EventHandler public void drag(InventoryDragEvent e){if(e.getView().getTopInventory().getHolder() instanceof Menu||e.getView().getTopInventory().getHolder() instanceof DepositMenu||e.getView().getTopInventory().getHolder() instanceof GerenciarMenu)e.setCancelled(true);}
+        if(!(e.getView().getTopInventory().getHolder() instanceof Menu m))return;e.setCancelled(true);if(!(e.getWhoClicked() instanceof Player p)||!p.hasPermission("desastrelojas.usar")||frozen)return;int slot=e.getRawSlot();if(slot<0||slot>=54)return;try{Shop s=shop(p,m.shop,false,true);if(slot==45||slot==53){int next=m.page+(slot==45?-1:1);Bukkit.getScheduler().runTask(this,()->{if(p.isOnline()&&!frozen&&p.getOpenInventory().getTopInventory().getHolder()==m)open(p,s,next);});return;}if(!m.ids.containsKey(slot)||!(e.getClick()==ClickType.LEFT||e.getClick()==ClickType.SHIFT_LEFT))return;int id=m.ids.get(slot);Listing l=s.items.get(id);if(l==null)return;require(m.discount==discount(s)&&Objects.equals(m.basePrices.get(slot),l.cents)&&Objects.equals(m.shownPrices.get(slot),total(s,l,1)),"Preco mudou. Feche e reabra a loja.");long q=e.isShiftClick()?Math.min(l.quantity,l.item.getMaxStackSize()):1;require(q>0,"Sem estoque.");Bukkit.getScheduler().runTask(this,()->{if(!menuAtual(p,m))return;try{Shop atual=shop(p,m.shop,false,true);Listing item=listing(atual,""+id);require(item.item.isSimilar(l.item)&&item.cents==l.cents&&discount(atual)==m.discount,"Preco mudou. Reabra a loja.");abrirAjuste(p,atual,id,m.page,true,q);}catch(IllegalArgumentException|ArithmeticException ex){msg(p,ex.getMessage());}});}catch(IllegalArgumentException|ArithmeticException ex){if(Files.exists(pending))fault(ex);msg(p,ex.getMessage());}catch(Exception ex){fault(ex);msg(p,"Venda interrompida. Contate ADM.");}}
+    @EventHandler public void drag(InventoryDragEvent e){if(e.getView().getTopInventory().getHolder() instanceof Menu||e.getView().getTopInventory().getHolder() instanceof DepositMenu||e.getView().getTopInventory().getHolder() instanceof GerenciarMenu||e.getView().getTopInventory().getHolder() instanceof PrecosMenu||e.getView().getTopInventory().getHolder() instanceof AjusteMenu)e.setCancelled(true);}
     @EventHandler(priority=EventPriority.HIGHEST) public void damage(EntityDamageEvent e){if(id(e.getEntity())!=null)e.setCancelled(true);}
     @EventHandler(priority=EventPriority.HIGHEST) public void transform(EntityTransformEvent e){if(id(e.getEntity())!=null)e.setCancelled(true);}
     @EventHandler(priority=EventPriority.HIGHEST) public void teleport(EntityTeleportEvent e){if(id(e.getEntity())!=null)e.setCancelled(true);}

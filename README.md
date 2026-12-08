@@ -1,4 +1,4 @@
-# DesastreLojas V7 — beta
+# DesastreLojas V8 — beta
 
 Plugin de lojas pessoais para o DesastreCraft. O código é experimental, não validado em execução. Mantenha ativado: false até concluir os testes em uma cópia do servidor.
 
@@ -38,3 +38,12 @@ Este repositório não contém mundos, saldos, senhas ou dados de jogadores.
 - Remover exige estoque vazio e NPC confirmado pelo UUID e etiqueta da loja. Nao ha reembolso; o registro financeiro da loja e removido. Se a chunk existente estiver descarregada, o plugin a carrega temporariamente; nao gera terreno nem mantem ticket permanente. Se o NPC nao for localizado, preserva os dados e pede atendimento administrativo. Intervalo de tres segundos entre buscas de NPCs descarregados por sessao.
 - O menu de gerenciamento pode abrir remotamente, mas a opcao de ver produtos ainda exige proximidade. O acesso a finanças e historico funciona mesmo se a loja estiver suspensa.
 - Antes de instalar: backup de mundos, dados da economia, shops.yml e config.yml. Testar com jogador sem OP em outro mundo, chunk descarregada, loja cheia, loja vazia, tentativa por nao proprietario, nome e aparencia apos reiniciar, compra/retirada/deposito distantes bloqueados e claim perdido. Nao apagar dados manualmente.
+
+## V8 — compra e precos simplificados
+- /loja comprar mercado abre a loja; clicar em produto abre selecao de quantidade. Shift+clique sugere uma pilha, sem comprar imediatamente. Escolha 1, 8, 16, 32, 64, ajuste ou maximo que cabe, confira o total e confirme.
+- /loja comprar mercado ferro abre a selecao para ferro; /loja comprar mercado ferro 32 compra diretamente.
+- /loja preco mercado abre editor de produtos (inclusive remotamente pelo dono). /loja preco mercado ferro abre editor individual. Botoes de + e - 0,01, 1, 10, 100 e 1000 moedas; confirmar salva. /loja preco mercado ferro 25,50 define valor exato.
+- /loja configurar mercado > Editar precos. Novos produtos continuam por /loja estoque mercado 10 ou /loja depositar mercado 10.
+- TAB sugere nomes de produtos, com aliases em portugues para materiais comuns e identificadores originais para outros. Nomes duplicados ou itens personalizados ambiguos usam numero ou selecao visual. IDs anteriores continuam aceitos.
+- O editor nao altera quantidade nem registra venda; a compra GUI revalida identidade, preco, desconto, saldo, estoque, inventario, claim e proximidade. Cancelar nao cobra.
+- Testar paginacao, cliques rapidos, shift, drag, cancelamento, mudanca simultanea de preco/desconto/estoque, compra com saldo ou espaco insuficiente, propriedade, precos decimais e persistencia apos reinicio. Nao ha validacao em runtime ainda.
