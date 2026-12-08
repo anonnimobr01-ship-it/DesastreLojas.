@@ -1,13 +1,23 @@
-# Ative SOMENTE no servidor de testes apos compilar o JAR.
-enabled: false
-creation-cost: 1000.0
-max-shops-per-player: 5
-sale-tax-percent: 1.0
-max-discount-percent: 45
-# Promocao do dono dura ate a proxima meia-noite. Sem sorteio.
-timezone: America/Sao_Paulo
-# Distancia maxima para operar loja. Nao carrega chunks remotamente.
-interaction-distance: 6
-# Nao ha teto configuravel de estoque total; cada tipo usa contador long.
-# Teto tecnico do preco unitario; nao altera saldo maximo do Essentials.
-max-unit-price: 100000000.0
+# Ative somente apos validar o plugin em um servidor de testes.
+ativado: false
+
+# Custo em moedas para criar cada NPC comerciante.
+custo-criacao: 1000.0
+
+# Quantidade maxima de lojas de cada jogador.
+maximo-lojas-por-jogador: 5
+
+# Percentual retido pelo servidor em cada venda.
+taxa-venda-percentual: 1.0
+
+# Limite de desconto diario escolhido pelo dono (0 a 45).
+desconto-maximo-percentual: 45
+
+# Fuso usado para encerrar promocoes a meia-noite.
+fuso-horario: America/Sao_Paulo
+
+# Distancia maxima em blocos para interagir com a loja.
+distancia-interacao: 6
+
+# Preco maximo de um item em moedas; nao limita o estoque.
+preco-maximo-unitario: 100000000.0

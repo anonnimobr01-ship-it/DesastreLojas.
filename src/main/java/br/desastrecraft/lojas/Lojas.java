@@ -44,6 +44,12 @@ public final class Lojas extends JavaPlugin implements Listener {
         int discount;
         Map<Integer, Listing> items = new TreeMap<>();
     }
+    private static final class GerenciarMenu implements InventoryHolder {
+        Inventory inv;
+        final String shop;
+        GerenciarMenu(String shop) { this.shop=shop; }
+        @Override public Inventory getInventory(){ return inv; }
+    }
     private static final class DepositMenu implements InventoryHolder {
         Inventory inv; final String shop; final long cents;
         DepositMenu(String shop,long cents){this.shop=shop;this.cents=cents;}
@@ -62,13 +68,15 @@ public final class Lojas extends JavaPlugin implements Listener {
     }
     @Override public void onEnable() {
         saveDefaultConfig();
+        try { migrarConfiguracao(); }
+        catch (Exception e) { getLogger().severe("Nao foi possivel migrar o config.yml: "+e); getServer().getPluginManager().disablePlugin(this); return; }
         tag = new NamespacedKey(this, "shop_id");
         data = getDataFolder().toPath().resolve("shops.yml");
         pending = getDataFolder().toPath().resolve("transacao-pendente.txt");
-        if (!getConfig().getBoolean("enabled")) { getLogger().warning("Beta desativada no config.yml."); getServer().getPluginManager().disablePlugin(this); return; }
+        if (!getConfig().getBoolean("ativado")) { getLogger().warning("Beta desativada no config.yml (ativado: false)."); getServer().getPluginManager().disablePlugin(this); return; }
         try {
-            zone = ZoneId.of(getConfig().getString("timezone", "America/Sao_Paulo"));
-            if(!Double.isFinite(getConfig().getDouble("creation-cost")) || getConfig().getDouble("creation-cost")<0 || !Double.isFinite(getConfig().getDouble("sale-tax-percent")) || getConfig().getDouble("sale-tax-percent")<0 || getConfig().getDouble("sale-tax-percent")>100) throw new IllegalArgumentException("Valores de economia invalidos");
+            zone = ZoneId.of(getConfig().getString("fuso-horario", "America/Sao_Paulo"));
+            if(!Double.isFinite(getConfig().getDouble("custo-criacao")) || getConfig().getDouble("custo-criacao")<0 || !Double.isFinite(getConfig().getDouble("taxa-venda-percentual")) || getConfig().getDouble("taxa-venda-percentual")<0 || getConfig().getDouble("taxa-venda-percentual")>100) throw new IllegalArgumentException("Valores de economia invalidos");
             var reg = Bukkit.getServicesManager().getRegistration(Economy.class);
             if(reg == null) throw new IllegalStateException("Vault sem provedor de economia");
             economy = reg.getProvider();
@@ -84,6 +92,40 @@ public final class Lojas extends JavaPlugin implements Listener {
             Bukkit.getPluginManager().registerEvents(this, this);
             Bukkit.getScheduler().runTaskTimer(this,this::feedAll,200L,200L);
         } catch(Exception | LinkageError e) { getLogger().severe("Inicializacao bloqueada: " + e); Bukkit.getPluginManager().disablePlugin(this); }
+    }
+    // Migra apenas o arquivo de configuracao, nunca o estoque ou os IDs persistentes.
+    private void migrarConfiguracao() throws IOException {
+        var c = getConfig();
+        Map<String,String> chaves = Map.of(
+            "enabled", "ativado",
+            "creation-cost", "custo-criacao",
+            "max-shops-per-player", "maximo-lojas-por-jogador",
+            "sale-tax-percent", "taxa-venda-percentual",
+            "max-discount-percent", "desconto-maximo-percentual",
+            "timezone", "fuso-horario",
+            "interaction-distance", "distancia-interacao",
+            "max-unit-price", "preco-maximo-unitario"
+        );
+        if (chaves.keySet().stream().noneMatch(k -> c.contains(k,true))) return;
+        Path original = getDataFolder().toPath().resolve("config.yml");
+        Path backup = original.resolveSibling("config.yml.antes-portugues-"+System.currentTimeMillis()+".bak");
+        Files.copy(original,backup);
+        for (var entry:chaves.entrySet()) {
+            if (c.contains(entry.getKey(),true)) {
+                if (!c.contains(entry.getValue(),true)) c.set(entry.getValue(),c.get(entry.getKey()));
+                c.set(entry.getKey(),null);
+            }
+        }
+        c.setComments("ativado",List.of("Ative somente apos validar o plugin em um servidor de testes."));
+        c.setComments("custo-criacao",List.of("Custo em moedas para criar cada NPC comerciante."));
+        c.setComments("maximo-lojas-por-jogador",List.of("Quantidade maxima de lojas de cada jogador."));
+        c.setComments("taxa-venda-percentual",List.of("Percentual retido pelo servidor em cada venda."));
+        c.setComments("desconto-maximo-percentual",List.of("Limite de desconto diario escolhido pelo dono (0 a 45)."));
+        c.setComments("fuso-horario",List.of("Fuso usado para encerrar promocoes a meia-noite."));
+        c.setComments("distancia-interacao",List.of("Distancia maxima em blocos para interagir com a loja."));
+        c.setComments("preco-maximo-unitario",List.of("Preco maximo de um item em moedas; nao limita o estoque."));
+        saveConfig();
+        getLogger().info("Configuracao migrada para portugues. Backup: "+backup.getFileName());
     }
     private void load() throws Exception {
         if(!Files.exists(data)) return;
@@ -138,16 +180,68 @@ public final class Lojas extends JavaPlugin implements Listener {
     private String today(){return LocalDate.now(zone).toString();}
     private int discount(Shop s){return today().equals(s.day)?Math.max(0,Math.min(45,s.discount)):0;}
     private long amount(String input){long n=Long.parseLong(input); if(n<1 || n>Integer.MAX_VALUE) throw new IllegalArgumentException("Quantidade invalida");return n;}
-    private long price(String input){long c=new BigDecimal(input.replace(',','.')).setScale(2,RoundingMode.UNNECESSARY).movePointRight(2).longValueExact(); if(c<1 || c>getConfig().getDouble("max-unit-price")*100) throw new IllegalArgumentException("Preco invalido");return c;}
+    private long price(String input){long c=new BigDecimal(input.replace(',','.')).setScale(2,RoundingMode.UNNECESSARY).movePointRight(2).longValueExact(); if(c<1 || c>getConfig().getDouble("preco-maximo-unitario")*100) throw new IllegalArgumentException("Preco invalido");return c;}
     private long total(Shop s,Listing l,long qty){return BigDecimal.valueOf(l.cents).multiply(BigDecimal.valueOf(qty)).multiply(BigDecimal.valueOf(100-discount(s))).divide(BigDecimal.valueOf(100),0,RoundingMode.HALF_UP).max(BigDecimal.ONE).longValueExact();}
-    private long tax(long total){return BigDecimal.valueOf(total).multiply(BigDecimal.valueOf(getConfig().getDouble("sale-tax-percent"))).divide(BigDecimal.valueOf(100),0,RoundingMode.HALF_UP).longValueExact();}
+    private long tax(long total){return BigDecimal.valueOf(total).multiply(BigDecimal.valueOf(getConfig().getDouble("taxa-venda-percentual"))).divide(BigDecimal.valueOf(100),0,RoundingMode.HALF_UP).longValueExact();}
     private String money(long cents){return BigDecimal.valueOf(cents,2).toPlainString();}
     private double coins(long cents){return cents/100.0;}
     private void msg(Player p,String s){p.sendMessage("§6[DesastreLojas] §f"+s);}
     private void require(boolean b,String s){if(!b)throw new IllegalArgumentException(s);}
+    private static String apelido(String nome) {
+        return java.text.Normalizer.normalize(nome.trim(), java.text.Normalizer.Form.NFD)
+            .replaceAll("\\p{M}+", "").replaceAll("[\\s_]+", "_").toLowerCase(Locale.ROOT);
+    }
+    private boolean perto(Player p, Shop s) {
+        return p.getWorld().equals(s.location.getWorld()) &&
+            p.getLocation().distanceSquared(s.location) <= Math.pow(getConfig().getDouble("distancia-interacao",6),2);
+    }
+    private String nomeDono(Shop s) {
+        String n=Bukkit.getOfflinePlayer(s.owner).getName();
+        return n==null?s.owner.toString():n;
+    }
+    private boolean nomeDisponivel(UUID dono, String nome, Shop ignorar) {
+        String a=apelido(nome);
+        if(a.isBlank() || a.contains(":") || a.contains("§") || a.length()>32) return false;
+        return shops.values().stream().noneMatch(s -> s!=ignorar &&
+            (s.id.equalsIgnoreCase(a) || (s.owner.equals(dono) && apelido(s.name).equals(a))));
+    }
+    private String referencia(Shop s) {
+        String a=apelido(s.name);
+        long iguais=shops.values().stream().filter(o -> o.owner.equals(s.owner)&&apelido(o.name).equals(a)).count();
+        if(iguais>1 || a.contains(":") || a.isBlank() || (shops.containsKey(a)&&!a.equals(s.id))) return s.id;
+        return a;
+    }
+    private String referenciaCliente(Shop s) {
+        String ref=referencia(s);
+        if(ref.equals(s.id)) return ref;
+        long iguais=shops.values().stream().filter(o -> apelido(o.name).equals(ref)).count();
+        return iguais>1 ? nomeDono(s)+":"+ref : ref;
+    }
+    private String resolverLoja(Player p,String entrada,boolean somenteDono) {
+        // IDs antigos continuam aceitos, inclusive nos menus internos.
+        Shop direta=shops.get(entrada.toLowerCase(Locale.ROOT));
+        if(direta!=null && (!somenteDono || direta.owner.equals(p.getUniqueId()))) return direta.id;
+        String[] partes=entrada.split(":",2);
+        String nome=apelido(partes[partes.length-1]);
+        List<Shop> candidatas=shops.values().stream()
+            .filter(o -> !somenteDono || o.owner.equals(p.getUniqueId()))
+            .filter(o -> partes.length==1 || nomeDono(o).equalsIgnoreCase(partes[0]) || o.owner.toString().equalsIgnoreCase(partes[0]))
+            .filter(o -> apelido(o.name).equals(nome)).toList();
+        if(candidatas.size()>1 && !somenteDono) {
+            List<Shop> proximas=candidatas.stream().filter(o -> perto(p,o)).toList();
+            if(proximas.size()==1) return proximas.getFirst().id;
+            if(!proximas.isEmpty()) candidatas=proximas;
+        }
+        require(!candidatas.isEmpty(),"Loja nao encontrada. Use /loja lista ou clique no NPC.");
+        if(candidatas.size()>1) {
+            String opcoes=candidatas.stream().map(o->nomeDono(o)+":"+apelido(o.name)+" (ID antigo "+o.id+")").collect(java.util.stream.Collectors.joining(", "));
+            throw new IllegalArgumentException("Nome ambiguo. Escolha: "+opcoes);
+        }
+        return candidatas.getFirst().id;
+    }
     private Shop shop(Player p,String id,boolean owner,boolean requireClaim){
         Shop s=shops.get(id);require(s!=null,"Loja inexistente.");
-        require(p.getWorld().equals(s.location.getWorld()) && p.getLocation().distanceSquared(s.location)<=Math.pow(getConfig().getDouble("interaction-distance",6),2),"Aproxime-se do NPC.");
+        require(p.getWorld().equals(s.location.getWorld()) && p.getLocation().distanceSquared(s.location)<=Math.pow(getConfig().getDouble("distancia-interacao",6),2),"Aproxime-se do NPC.");
         if(owner) require(s.owner.equals(p.getUniqueId()),"Apenas o dono pode fazer isso.");
         if(requireClaim) require(valid(s),"Loja suspensa: terreno nao pertence mais ao dono ou esta protegido.");
         return s;
@@ -162,15 +256,16 @@ public final class Lojas extends JavaPlugin implements Listener {
     private void create(Player p,String name)throws Exception{
         require(p.getGameMode()==GameMode.SURVIVAL,"Crie em modo survival.");
         require(name.length()<=32 && !name.isBlank() && !name.contains("§"),"Nome de 1 a 32 caracteres, sem codigos de cor.");
+        require(nomeDisponivel(p.getUniqueId(),name,null),"Voce ja tem uma loja com esse nome, ou o nome e invalido. Nao use dois-pontos.");
         Location l=p.getLocation().clone();l.setPitch(0);l.setX(l.getBlockX()+0.5);l.setZ(l.getBlockZ()+0.5);
         boolean region=protectedRegion(l);require(region?p.hasPermission("desastrelojas.admin"):ownedClaim(l,p.getUniqueId()),"Crie no seu proprio claim; regioes WorldGuard apenas para ADM.");
-        require(shops.values().stream().filter(s->s.owner.equals(p.getUniqueId())).count()<getConfig().getInt("max-shops-per-player",5),"Limite de lojas atingido.");
+        require(shops.values().stream().filter(s->s.owner.equals(p.getUniqueId())).count()<getConfig().getInt("maximo-lojas-por-jogador",5),"Limite de lojas atingido.");
         require(shops.values().stream().noneMatch(s->s.location.getWorld().equals(l.getWorld())&&s.location.distanceSquared(l)<4),"Muito perto de outra loja.");
         require(l.getBlock().isPassable() && l.clone().add(0,1,0).getBlock().isPassable() && l.clone().add(0,-1,0).getBlock().getType().isSolid(),"Escolha um piso solido e espaco livre.");
         Shop s=new Shop();s.id=UUID.randomUUID().toString().substring(0,8);require(!shops.containsKey(s.id),"Tente novamente.");s.owner=p.getUniqueId();s.name=name;s.location=l;s.adminRegion=region;
-        double cost=getConfig().getDouble("creation-cost",1000);begin("CRIAR "+s.id+" dono="+s.owner+" custo="+cost);
+        double cost=getConfig().getDouble("custo-criacao",1000);begin("CRIAR "+s.id+" dono="+s.owner+" custo="+cost);
         if(!economy.withdrawPlayer(p,cost).transactionSuccess()){cancel();msg(p,"Saldo insuficiente ou economia indisponivel.");return;}
-        Villager v=l.getWorld().spawn(l,Villager.class, entity -> configure(entity,s));s.npc=v.getUniqueId();if(!v.isValid())throw new IOException("NPC nao foi criado; verificar debito");shops.put(s.id,s);finish();msg(p,"Loja criada: "+s.id+". /loja depositar "+s.id+" <preco>");
+        Villager v=l.getWorld().spawn(l,Villager.class, entity -> configure(entity,s));s.npc=v.getUniqueId();if(!v.isValid())throw new IOException("NPC nao foi criado; verificar debito");shops.put(s.id,s);finish();msg(p,"Loja criada: "+s.name+". /loja configurar "+referencia(s));
     }
     private void deposit(Player p,Shop s,long cents)throws Exception{
         depositSlot(p,s,cents,p.getInventory().getHeldItemSlot());
@@ -241,34 +336,99 @@ public final class Lojas extends JavaPlugin implements Listener {
     private void open(Player p,Shop s,int page){
         List<Integer> keys=new ArrayList<>(s.items.keySet());int max=Math.max(0,(keys.size()-1)/45);page=Math.max(0,Math.min(page,max));Menu m=new Menu(s.id,page);m.discount=discount(s);m.inv=Bukkit.createInventory(m,54,"Loja: "+s.name);
         for(int slot=0;slot<45 && page*45+slot<keys.size();slot++){int id=keys.get(page*45+slot);Listing l=s.items.get(id);ItemStack icon=l.item.clone();ItemMeta meta=icon.getItemMeta();if(meta!=null){List<String> lore=new ArrayList<>();if(meta.hasLore()&&meta.getLore()!=null)lore.addAll(meta.getLore());lore.add("§eProduto #"+id+" | estoque: "+l.quantity);lore.add("§aPreco: "+money(total(s,l,1))+" moedas (desconto "+discount(s)+"%)");lore.add("§7Clique: comprar 1 | Shift: comprar uma pilha");meta.setLore(lore);icon.setItemMeta(meta);}m.ids.put(slot,id);m.shownPrices.put(slot,total(s,l,1));m.basePrices.put(slot,l.cents);m.inv.setItem(slot,icon);}
-        if(page>0)m.inv.setItem(45,button(Material.ARROW,"Pagina anterior"));if(page<max)m.inv.setItem(53,button(Material.ARROW,"Proxima pagina"));m.inv.setItem(49,button(Material.PAPER,"ID: "+s.id+" | /loja ajuda"));p.openInventory(m.inv);
+        if(page>0)m.inv.setItem(45,button(Material.ARROW,"Pagina anterior"));if(page<max)m.inv.setItem(53,button(Material.ARROW,"Proxima pagina"));m.inv.setItem(49,button(Material.PAPER,"Loja: "+referenciaCliente(s)+" | /loja ajuda"));p.openInventory(m.inv);
+    }
+    private void abrirGerenciamento(Player p,Shop s) {
+        require(s.owner.equals(p.getUniqueId()),"Apenas o dono pode configurar a loja.");
+        GerenciarMenu m=new GerenciarMenu(s.id);
+        m.inv=Bukkit.createInventory(m,27,"Configurar: "+s.name);
+        m.inv.setItem(4,button(Material.PAPER,"§e"+s.name+" | Desconto: "+discount(s)+"%"));
+        m.inv.setItem(10,button(Material.CHEST,"§aEstoque e precos"));
+        m.inv.setItem(11,button(Material.GOLD_INGOT,"§aFinancas"));
+        m.inv.setItem(12,button(Material.BOOK,"§aHistorico"));
+        m.inv.setItem(13,button(Material.NAME_TAG,"§aNome e aparencia"));
+        m.inv.setItem(14,button(Material.BARREL,"§aAbastecimento por funil"));
+        m.inv.setItem(15,button(Material.EMERALD,"§aVer produtos da loja"));
+        m.inv.setItem(16,button(Material.PAPER,"§aComo retirar ou remover"));
+        m.inv.setItem(19,button(Material.PAPER,"§eAplicar desconto de 0%"));
+        m.inv.setItem(20,button(Material.PAPER,"§eAplicar desconto de 10%"));
+        m.inv.setItem(21,button(Material.PAPER,"§eAplicar desconto de 25%"));
+        m.inv.setItem(22,button(Material.PAPER,"§eAplicar desconto de 45%"));
+        m.inv.setItem(23,button(Material.PAPER,"§eOutro desconto: digite o valor"));
+        p.openInventory(m.inv);
+    }
+    private void gerenciarClique(InventoryClickEvent e,GerenciarMenu m) {
+        e.setCancelled(true);
+        if(frozen || !(e.getWhoClicked() instanceof Player p) || !p.hasPermission("desastrelojas.usar") || e.getClick()!=ClickType.LEFT) return;
+        int slot=e.getRawSlot();
+        if(slot<0 || slot>=27) return;
+        if(!Set.of(10,11,12,13,14,15,16,19,20,21,22,23).contains(slot)) return;
+        Bukkit.getScheduler().runTask(this,()->{
+            if(!p.isOnline() || frozen || !p.hasPermission("desastrelojas.usar") || p.getOpenInventory().getTopInventory().getHolder()!=m) return;
+            try {
+                Shop s=shop(p,m.shop,true,true);
+                String ref=referencia(s);
+                p.closeInventory();
+                switch(slot) {
+                    case 10 -> {msg(p,"Depositar pelo menu: /loja estoque "+ref+" <preco>");msg(p,"Alterar preco: /loja preco "+ref+" <produto> <preco>");}
+                    case 11 -> finance(p,s,false);
+                    case 12 -> finance(p,s,true);
+                    case 13 -> {msg(p,"Renomear: /loja nome "+ref+" <novo nome>");msg(p,"Aparencia: /loja aparencia "+ref+" <profissao>");}
+                    case 14 -> {msg(p,"Olhe para seu barril e use /loja funil "+ref);msg(p,"Desligar: /loja desvincular "+ref);}
+                    case 15 -> open(p,s,0);
+                    case 16 -> {msg(p,"Retirar: /loja retirar "+ref+" <produto> <quantidade>");msg(p,"Excluir loja vazia: /loja remover "+ref);}
+                    case 19,20,21,22 -> {
+                        int d=switch(slot){case 19 -> 0; case 20 -> 10; case 21 -> 25; default -> 45;};
+                        p.performCommand("loja desconto "+s.id+" "+d);
+                    }
+                    case 23 -> msg(p,"Use /loja desconto "+ref+" <0-45>");
+                }
+            } catch(IllegalArgumentException ex) {msg(p,ex.getMessage());}
+        });
+    }
+    private static final List<String> ACOES=List.of("ajuda","criar","lista","configurar","gerenciar","editar","ver","estoque","depositar","retirar","comprar","preco","desconto","nome","aparencia","financas","historico","funil","desvincular","remover");
+    @Override public List<String> onTabComplete(CommandSender sender,Command command,String alias,String[] a){
+        if(!(sender instanceof Player p)||!p.hasPermission("desastrelojas.usar"))return List.of();
+        List<String> opcoes=new ArrayList<>();
+        if(a.length==1)opcoes.addAll(ACOES);
+        else if(a.length==2&&!Set.of("criar","ajuda","lista").contains(a[0].toLowerCase(Locale.ROOT))){
+            boolean cliente=Set.of("ver","comprar").contains(a[0].toLowerCase(Locale.ROOT));
+            for(Shop o:shops.values()){
+                if(cliente){if(perto(p,o))opcoes.add(referenciaCliente(o));}
+                else if(o.owner.equals(p.getUniqueId()))opcoes.add(referencia(o));
+            }
+        }else if(a.length==3&&a[0].equalsIgnoreCase("desconto"))opcoes.addAll(List.of("0","5","10","15","20","25","30","35","40","45"));
+        else if(a.length==3&&a[0].equalsIgnoreCase("aparencia"))opcoes.addAll(List.of("fazendeiro","bibliotecario","ferreiro","armeiro","ferramenteiro","pescador","acougueiro","cartografo","pastor","clerigo","nenhuma"));
+        String prefixo=apelido(a[a.length-1]);
+        return opcoes.stream().distinct().filter(x->apelido(x).startsWith(prefixo)).sorted().toList();
     }
     private ItemStack button(Material m,String name){ItemStack i=new ItemStack(m);ItemMeta meta=i.getItemMeta();meta.setDisplayName(name);i.setItemMeta(meta);return i;}
     @Override public boolean onCommand(CommandSender sender,Command c,String alias,String[] a){
         if(!(sender instanceof Player p)){sender.sendMessage("Use no jogo.");return true;}if(!p.hasPermission("desastrelojas.usar"))return true;
-        if(a.length==0||a[0].equalsIgnoreCase("ajuda")){msg(p,"/loja criar <nome> | lista | ver <loja> | depositar <loja> <preco> | retirar <loja> <produto> <qtd> | comprar <loja> <produto> <qtd> | preco <loja> <produto> <preco> | desconto <loja> <0-45> | nome <loja> <nome> | aparencia <loja> <profissao> | remover <loja> | estoque <loja> <preco> | financas <loja> | historico <loja> | funil <loja> | desvincular <loja>");return true;}
+        if(a.length==0||a[0].equalsIgnoreCase("ajuda")){msg(p,"/loja configurar <nome> | criar <nome> | lista | ver <nome> | depositar <nome> <preco> | retirar <nome> <produto> <qtd> | comprar <nome> <produto> <qtd> | preco <nome> <produto> <preco> | desconto <nome> <0-45> | nome <nome> <nome> | aparencia <nome> <profissao> | remover <nome> | estoque <nome> <preco> | financas <nome> | historico <nome> | funil <nome> | desvincular <nome>");return true;}
         if(frozen){msg(p,"Comercio suspenso para verificacao administrativa.");return true;}
         try{
             switch(a[0].toLowerCase(Locale.ROOT)){
                 case "criar" -> {require(a.length>=2,"Informe o nome.");create(p,String.join(" ",Arrays.copyOfRange(a,1,a.length)));}
-                case "lista" -> {for(Shop s:shops.values())if(s.owner.equals(p.getUniqueId()))msg(p,s.id+" | "+s.name+" | desconto "+discount(s)+"% | "+s.location.getBlockX()+", "+s.location.getBlockY()+", "+s.location.getBlockZ());}
+                case "lista" -> {for(Shop s:shops.values())if(s.owner.equals(p.getUniqueId()))msg(p,s.name+" | comando: "+referencia(s)+" | desconto "+discount(s)+"% | "+s.location.getBlockX()+", "+s.location.getBlockY()+", "+s.location.getBlockZ());}
                 default -> {
-                    require(a.length>=2,"Informe o ID da loja.");String action=a[0].toLowerCase(Locale.ROOT);boolean customer=action.equals("ver")||action.equals("comprar");
-                    Shop s=shop(p,a[1],!customer,!Set.of("retirar","remover","financas","historico","desvincular").contains(action));
+                    require(a.length>=2,"Informe o nome da loja. Use TAB para completar.");String action=a[0].toLowerCase(Locale.ROOT);boolean customer=action.equals("ver")||action.equals("comprar");
+                    Shop s=shop(p,resolverLoja(p,a[1],!customer),!customer,!Set.of("retirar","remover","financas","historico","desvincular").contains(action));
                     switch(action){
+                        case "configurar", "gerenciar", "editar" -> abrirGerenciamento(p,s);
                         case "ver" -> open(p,s,0);
-                        case "estoque" -> {require(a.length==3,"/loja estoque <id> <preco>");openDeposit(p,s,price(a[2]));}
+                        case "estoque" -> {require(a.length==3,"/loja estoque <nome> <preco>");openDeposit(p,s,price(a[2]));}
                         case "financas" -> finance(p,s,false);
                         case "historico" -> finance(p,s,true);
                         case "funil" -> bindFeeder(p,s);
                         case "desvincular" -> {s.feeder=null;save();msg(p,"Abastecimento desligado; itens no barril continuam nele. Para outro vinculo use barril novo.");}
-                        case "depositar" -> {require(a.length==3,"/loja depositar <id> <preco>");deposit(p,s,price(a[2]));}
-                        case "retirar" -> {require(a.length==4,"/loja retirar <id> <produto> <qtd>");withdraw(p,s,Integer.parseInt(a[2]),amount(a[3]));}
-                        case "comprar" -> {require(a.length==4,"/loja comprar <id> <produto> <qtd>");buy(p,s,Integer.parseInt(a[2]),amount(a[3]));}
-                        case "preco" -> {require(a.length==4,"/loja preco <id> <produto> <preco>");int id=Integer.parseInt(a[2]);Listing l=listing(s,a[2]);long cents=price(a[3]);s.items.put(id,new Listing(l.item,l.quantity,cents));save();msg(p,"Preco alterado.");}
-                        case "desconto" -> {require(a.length==3,"/loja desconto <id> <0-45>");int d=Integer.parseInt(a[2]);require(d>=0&&d<=Math.min(45,getConfig().getInt("max-discount-percent",45)),"Desconto fora do limite.");s.discount=d;s.day=today();save();msg(p,"Desconto de "+d+"% ate meia-noite. Sem sorteio.");}
-                        case "nome" -> {require(a.length>=3,"Informe o nome.");String name=String.join(" ",Arrays.copyOfRange(a,2,a.length));require(name.length()<=32&&!name.isBlank()&&!name.contains("§"),"Nome invalido.");s.name=name;Villager v=npc(s);if(v!=null)configure(v,s);save();msg(p,"Nome alterado.");}
-                        case "aparencia" -> {require(a.length==3,"Use uma profissao: FARMER, LIBRARIAN, ARMORER, TOOLSMITH, NONE...");Villager.Profession profession=Villager.Profession.valueOf(a[2].toUpperCase(Locale.ROOT));s.appearance=profession.name();Villager v=npc(s);if(v!=null)configure(v,s);save();msg(p,"Aparencia alterada.");}
+                        case "depositar" -> {require(a.length==3,"/loja depositar <nome> <preco>");deposit(p,s,price(a[2]));}
+                        case "retirar" -> {require(a.length==4,"/loja retirar <nome> <produto> <qtd>");withdraw(p,s,Integer.parseInt(a[2]),amount(a[3]));}
+                        case "comprar" -> {require(a.length==4,"/loja comprar <nome> <produto> <qtd>");buy(p,s,Integer.parseInt(a[2]),amount(a[3]));}
+                        case "preco" -> {require(a.length==4,"/loja preco <nome> <produto> <preco>");int id=Integer.parseInt(a[2]);Listing l=listing(s,a[2]);long cents=price(a[3]);s.items.put(id,new Listing(l.item,l.quantity,cents));save();msg(p,"Preco alterado.");}
+                        case "desconto" -> {require(a.length==3,"/loja desconto <nome> <0-45>");int d=Integer.parseInt(a[2]);require(d>=0&&d<=Math.min(45,getConfig().getInt("desconto-maximo-percentual",45)),"Desconto fora do limite.");s.discount=d;s.day=today();save();msg(p,"Desconto de "+d+"% ate meia-noite. Sem sorteio.");}
+                        case "nome" -> {require(a.length>=3,"Informe o nome.");String name=String.join(" ",Arrays.copyOfRange(a,2,a.length));require(name.length()<=32&&!name.isBlank()&&!name.contains("§"),"Nome invalido.");require(nomeDisponivel(p.getUniqueId(),name,s),"Voce ja tem uma loja com esse nome, ou o nome e invalido.");s.name=name;Villager v=npc(s);if(v!=null)configure(v,s);save();msg(p,"Nome alterado.");}
+                        case "aparencia" -> {require(a.length==3,"Use uma profissao: FARMER, LIBRARIAN, ARMORER, TOOLSMITH, NONE...");Villager.Profession profession=Villager.Profession.valueOf(switch(apelido(a[2])){case "fazendeiro","agricultor" -> "FARMER";case "bibliotecario" -> "LIBRARIAN";case "ferreiro","ferramenteiro" -> "TOOLSMITH";case "armeiro" -> "WEAPONSMITH";case "armaduras" -> "ARMORER";case "pescador" -> "FISHERMAN";case "acougueiro" -> "BUTCHER";case "cartografo" -> "CARTOGRAPHER";case "pastor" -> "SHEPHERD";case "clerigo" -> "CLERIC";case "nenhuma" -> "NONE";default -> a[2].toUpperCase(Locale.ROOT);});s.appearance=profession.name();Villager v=npc(s);if(v!=null)configure(v,s);save();msg(p,"Aparencia alterada.");}
                         case "remover" -> {require(s.items.values().stream().allMatch(l->l.quantity==0),"Retire todo o estoque antes.");Villager v=npc(s);require(v!=null,"NPC nao carregado ou inexistente: contate ADM.");begin("REMOVER "+s.id+" dono="+s.owner);v.remove();shops.remove(s.id);finish();msg(p,"Loja removida, sem reembolso.");}
                         default -> msg(p,"Comando desconhecido. /loja ajuda");
                     }
@@ -277,15 +437,16 @@ public final class Lojas extends JavaPlugin implements Listener {
         }catch(IllegalArgumentException|ArithmeticException e){if(Files.exists(pending))fault(e);msg(p,e.getMessage()==null?"Entrada invalida.":e.getMessage());}catch(Exception e){fault(e);msg(p,"Operacao interrompida. Contate ADM.");}return true;
     }
     private String id(Entity e){return e.getPersistentDataContainer().get(tag,PersistentDataType.STRING);}
-    @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=false) public void interact(PlayerInteractEntityEvent e){String id=id(e.getRightClicked());if(id==null)return;e.setCancelled(true);if(e.getHand()!=EquipmentSlot.HAND)return;Player p=e.getPlayer();if(!p.hasPermission("desastrelojas.usar")||frozen)return;try{Shop s=shop(p,id,false,true);require(s.npc.equals(e.getRightClicked().getUniqueId()),"NPC invalido.");open(p,s,0);}catch(IllegalArgumentException ex){msg(p,ex.getMessage());}}
+    @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=false) public void interact(PlayerInteractEntityEvent e){String id=id(e.getRightClicked());if(id==null)return;e.setCancelled(true);if(e.getHand()!=EquipmentSlot.HAND)return;Player p=e.getPlayer();if(!p.hasPermission("desastrelojas.usar")||frozen)return;try{Shop s=shop(p,id,false,true);require(s.npc.equals(e.getRightClicked().getUniqueId()),"NPC invalido.");if(p.isSneaking()&&s.owner.equals(p.getUniqueId()))abrirGerenciamento(p,s);else open(p,s,0);}catch(IllegalArgumentException ex){msg(p,ex.getMessage());}}
     @EventHandler(priority=EventPriority.HIGHEST) public void click(InventoryClickEvent e){
+        if(e.getView().getTopInventory().getHolder() instanceof GerenciarMenu g){gerenciarClique(e,g);return;}
         if(e.getView().getTopInventory().getHolder() instanceof DepositMenu d){
             e.setCancelled(true);if(frozen||!(e.getWhoClicked() instanceof Player p)||!p.hasPermission("desastrelojas.usar"))return;
             if(e.getClickedInventory()!=p.getInventory()||e.getSlot()<0||e.getSlot()>=36||!(e.getClick()==ClickType.LEFT||e.getClick()==ClickType.SHIFT_LEFT))return;
             try{Shop s=shop(p,d.shop,true,true);depositSlot(p,s,d.cents,e.getSlot());}catch(IllegalArgumentException|ArithmeticException ex){if(Files.exists(pending))fault(ex);msg(p,ex.getMessage());}catch(Exception ex){fault(ex);msg(p,"Deposito interrompido. Contate ADM.");}return;
         }
         if(!(e.getView().getTopInventory().getHolder() instanceof Menu m))return;e.setCancelled(true);if(!(e.getWhoClicked() instanceof Player p)||!p.hasPermission("desastrelojas.usar")||frozen)return;int slot=e.getRawSlot();if(slot<0||slot>=54)return;try{Shop s=shop(p,m.shop,false,true);if(slot==45||slot==53){int next=m.page+(slot==45?-1:1);Bukkit.getScheduler().runTask(this,()->{if(p.isOnline()&&!frozen&&p.getOpenInventory().getTopInventory().getHolder()==m)open(p,s,next);});return;}if(!m.ids.containsKey(slot)||!(e.getClick()==ClickType.LEFT||e.getClick()==ClickType.SHIFT_LEFT))return;int id=m.ids.get(slot);Listing l=s.items.get(id);if(l==null)return;require(m.discount==discount(s)&&Objects.equals(m.basePrices.get(slot),l.cents)&&Objects.equals(m.shownPrices.get(slot),total(s,l,1)),"Preco mudou. Feche e reabra a loja.");long q=e.isShiftClick()?Math.min(l.quantity,l.item.getMaxStackSize()):1;require(q>0,"Sem estoque.");buy(p,s,id,q);Bukkit.getScheduler().runTask(this,()->{if(p.isOnline()&&!frozen&&p.getOpenInventory().getTopInventory().getHolder()==m)open(p,s,m.page);});}catch(IllegalArgumentException|ArithmeticException ex){if(Files.exists(pending))fault(ex);msg(p,ex.getMessage());}catch(Exception ex){fault(ex);msg(p,"Venda interrompida. Contate ADM.");}}
-    @EventHandler public void drag(InventoryDragEvent e){if(e.getView().getTopInventory().getHolder() instanceof Menu||e.getView().getTopInventory().getHolder() instanceof DepositMenu)e.setCancelled(true);}
+    @EventHandler public void drag(InventoryDragEvent e){if(e.getView().getTopInventory().getHolder() instanceof Menu||e.getView().getTopInventory().getHolder() instanceof DepositMenu||e.getView().getTopInventory().getHolder() instanceof GerenciarMenu)e.setCancelled(true);}
     @EventHandler(priority=EventPriority.HIGHEST) public void damage(EntityDamageEvent e){if(id(e.getEntity())!=null)e.setCancelled(true);}
     @EventHandler(priority=EventPriority.HIGHEST) public void transform(EntityTransformEvent e){if(id(e.getEntity())!=null)e.setCancelled(true);}
     @EventHandler(priority=EventPriority.HIGHEST) public void teleport(EntityTeleportEvent e){if(id(e.getEntity())!=null)e.setCancelled(true);}
