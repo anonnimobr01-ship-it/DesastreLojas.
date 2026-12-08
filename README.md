@@ -1,4 +1,4 @@
-# DesastreLojas V8 — beta
+# DesastreLojas V9 — beta
 
 Plugin de lojas pessoais para o DesastreCraft. O código é experimental, não validado em execução. Mantenha ativado: false até concluir os testes em uma cópia do servidor.
 
@@ -47,3 +47,6 @@ Este repositório não contém mundos, saldos, senhas ou dados de jogadores.
 - TAB sugere nomes de produtos, com aliases em portugues para materiais comuns e identificadores originais para outros. Nomes duplicados ou itens personalizados ambiguos usam numero ou selecao visual. IDs anteriores continuam aceitos.
 - O editor nao altera quantidade nem registra venda; a compra GUI revalida identidade, preco, desconto, saldo, estoque, inventario, claim e proximidade. Cancelar nao cobra.
 - Testar paginacao, cliques rapidos, shift, drag, cancelamento, mudanca simultanea de preco/desconto/estoque, compra com saldo ou espaco insuficiente, propriedade, precos decimais e persistencia apos reinicio. Nao ha validacao em runtime ainda.
+
+## V9 — editor da loja oficial
+/lojaadm abre um inventario de administracao do EconomyShopGUI. Selecione categoria e produto, ajuste buy/sell, confirme ou cancele. A adicao de itens da mao usa /lojaadm adicionar categoria compra venda. A exclusao exige confirmacao. O comando trocar aceita apenas produtos simples sem metadados especiais. Nao modifica diretamente os YAMLs: le o catalogo atual e usa editshop e sreload como o proprio administrador, nunca console. Requer desastrelojas.lojaoficial.admin, EconomyShopGUI.reload e as permissoes EconomyShopGUI.eshop.edititem/addhanditem/deleteitem pertinentes. Nao conceda a default. Produtos com precos multiplos ou atalhos de subcategoria ficam fora do editor; categorias ambiguas sao omitidas. Precos sao os de referencia do arquivo, nao os valores efetivos com desconto. Teste comandos nativos, categorias aninhadas, permissao sem OP, alteracao, cancelamento e recarga em uma copia. A resposta de sucesso do comando nativo deve ser conferida; dispatch nao confirma persistencia. A traducao PT-BR continua em pacote separado.

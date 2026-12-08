@@ -106,6 +106,10 @@ public final class Lojas extends JavaPlugin implements Listener {
             if(frozen) getLogger().severe("Transacao anterior incompleta. Todas as operacoes bloqueadas; confira transacao-pendente.txt e o manual.");
             Bukkit.getPluginManager().registerEvents(this, this);
             Bukkit.getScheduler().runTaskTimer(this,this::feedAll,200L,200L);
+            LojaOficialAdmin oficial=new LojaOficialAdmin(this);
+            getCommand("lojaadm").setExecutor(oficial);
+            getCommand("lojaadm").setTabCompleter(oficial);
+            Bukkit.getPluginManager().registerEvents(oficial,this);
         } catch(Exception | LinkageError e) { getLogger().severe("Inicializacao bloqueada: " + e); Bukkit.getPluginManager().disablePlugin(this); }
     }
     // Migra apenas o arquivo de configuracao, nunca o estoque ou os IDs persistentes.
